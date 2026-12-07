@@ -11,7 +11,7 @@ Real-time circulars, exam notices and notifications from [APJ Abdul Kalam Techno
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/built%20with-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
 
-[**Live API**](https://ktu-announcements-api-wxk8.onrender.com) · [**Interactive Docs**](https://ktu-announcements-api-wxk8.onrender.com/docs) · [**Report a Bug**](https://github.com/ratherpixelate/ktu-announcements-api/issues)
+[**Live API**](https://ktu-announcements-api-wxk8.onrender.com) · [**Interactive Docs**](https://ktu-announcements-api-wxk8.onrender.com/docs) · [**Report a Bug**](https://github.com/ratherpixelate/ktu-announcements-api/issues) · [**Security**](./SECURITY.md)
 
 </div>
 
@@ -34,6 +34,7 @@ Real-time circulars, exam notices and notifications from [APJ Abdul Kalam Techno
 - [Limitations](#limitations)
 - [FAQ](#faq)
 - [Contributing](#contributing)
+- [Security](#security)
 - [License](#license)
 
 ---
@@ -44,7 +45,7 @@ KTU publishes its notifications on a portal protected by Cloudflare Turnstile, w
 
 - **Free and open:** no API key or authentication needed for read endpoints.
 - **Fresh:** the scraper runs every 30 minutes via GitHub Actions, and on demand through a protected endpoint.
-- **Structured:** each announcement has an ID, title, date, "new" flag, attachments, plain-text and HTML descriptions, and the KTU scheme(s) it applies to.
+- **Structured:** each announcement has an ID, title, date, "new" flag, attachments, plain-text and HTML descriptions, and inferred KTU `degrees` and `schemes`.
 - **Filterable:** limit the result count, show only new announcements, or filter by degree (`btech`, `bca`, `mtech`, `mba`, `barch`, etc.) and scheme (`2015`, `2019`, `2024`, `2020`, `2021`, `General`).
 - **PDF attachments:** recent attachments are pre-cached and downloadable directly with their original filenames.
 - **Browser-friendly:** CORS is open to all origins, so you can call it from any frontend.
@@ -80,7 +81,7 @@ for item in data["data"]:
 
 ```js
 const BASE = "https://ktu-announcements-api-wxk8.onrender.com";
-const res = await fetch(`${BASE}/announcements?scheme=2019&limit=5`);
+const res = await fetch(`${BASE}/announcements?degree=btech&scheme=2019&limit=5`);
 const { data } = await res.json();
 data.forEach((a) => console.log(a.date, a.title));
 ```
@@ -132,7 +133,7 @@ Interactive documentation (Swagger UI) is available at [`/docs`](https://ktu-ann
 | `include_general` | boolean | `true` | Include `General` university-wide announcements when filtering by `scheme` or `degree` |
 | `sort` | string | `ktu` | Result ordering: `ktu` (KTU feed order), `date_desc` (newest first), or `date_asc` (oldest first) |
 
-Announcements are returned in KTU's feed order by default (or sorted by date via `sort`). You can combine `degree` and `scheme` filters (for example, `?degree=btech&scheme=2024&include_general=false`). Note that `?degree=mca` matches both `MCA` and `MCA Integrated`.
+Announcements are returned in KTU's feed order by default (or sorted by date via `sort`). You can combine `degree` and `scheme` filters (for example, `?degree=btech&scheme=2024&include_general=false`). Supported `degree` values (case-insensitive): `btech`, `bca`, `bba`, `bdes`, `bhmct`, `barch`, `mtech`, `march`, `mplan`, `mdes`, `mba`, `mca` (matches both `MCA` and `MCA Integrated`), `mca-integrated`, `phd`, `ug`, `pg`, and `general`.
 
 ```bash
 curl "$BASE/announcements"
@@ -326,7 +327,7 @@ The service is split in two so that the API stays tiny and the heavy browser wor
 
 1. **Scheduled scrape:** the GitHub Actions workflow (`.github/workflows/scraper.yml`) runs every 30 minutes. It also runs on manual dispatch and on pushes to `main` (ignoring README, LICENSE, `docs/` and `.gitignore` changes).
 2. **Browser scraping:** `scripts/sync_to_render.py` calls the scraper (`app/scraper.py`), which launches a headless [Camoufox](https://camoufox.com/) browser (an anti-detect Firefox build driven through Playwright). It opens the KTU announcements page, clicks through any interactive Turnstile challenge, and intercepts the portal's own JSON response and session token.
-3. **Parsing:** HTML descriptions are converted to plain text with BeautifulSoup, dates are parsed, and schemes are inferred.
+3. **Parsing:** HTML descriptions are converted to plain text with BeautifulSoup, dates are parsed, and degrees and schemes are inferred from the text and attachment filename hints.
 4. **Attachment pre-caching:** while the Turnstile-verified session is live, the scraper triggers each attachment download in the browser and keeps only responses that decode to a valid PDF. Attachments already known from `data/seed_attachments.json` are skipped, so only new ones cost a fetch. Up to 25 are kept.
 5. **Sync:** the runner `POST`s announcements, token and PDFs to `/api/sync` on the API server, retrying once on failure.
 6. **Serving:** FastAPI serves everything from memory. On startup it loads a bundled snapshot (`data/seed_announcements.json` and `data/seed_attachments.json`) so responses work right away.
@@ -402,7 +403,7 @@ The image is API-only and does not bundle the Camoufox browser, so it runs in de
 uv run pytest        # or: pytest
 ```
 
-The suite covers the endpoints, filters, caching and attachment pruning, sync and refresh authorization, seed loading, and the scheme-detection rules.
+The suite covers the endpoints, degree/scheme/sort filters, caching and attachment pruning, sync and refresh authorization, seed loading, and classification rules.
 
 ---
 
@@ -447,20 +448,26 @@ The workflow then scrapes every 30 minutes and syncs the result. Failed runs upl
 ```
 .
 ├── app/
-│   ├── main.py          # FastAPI app, routes, landing page
-│   ├── scraper.py       # Camoufox scraper, Turnstile handling, attachment pre-fetch
-│   ├── cache.py         # In-memory state, seed loading, APScheduler (standalone mode)
-│   ├── models.py        # Pydantic models (Announcement, Attachment, SyncPayload, ...)
-│   └── utils.py         # Scheme detection logic
+│   ├── main.py                       # FastAPI app, routes, landing page
+│   ├── scraper.py                    # Camoufox scraper, Turnstile handling, attachment pre-fetch
+│   ├── cache.py                      # In-memory state, seed loading, APScheduler (standalone mode)
+│   ├── models.py                     # Pydantic models (Announcement, Attachment, SyncPayload, ...)
+│   └── utils.py                      # Degree & scheme classification and matching logic
 ├── data/
-│   ├── seed_announcements.json   # Bundled snapshot for instant cold starts
-│   └── seed_attachments.json     # Bundled PDF snapshot (base64)
+│   ├── seed_announcements.json       # Bundled snapshot for instant cold starts
+│   └── seed_attachments.json         # Bundled PDF snapshot (base64)
 ├── scripts/
-│   └── sync_to_render.py         # Scrape + push to the API server (used by Actions)
+│   └── sync_to_render.py             # Scrape + push to the API server (used by Actions)
 ├── tests/
 │   ├── test_api.py
 │   └── test_utils.py
-├── .github/workflows/scraper.yml # 30-minute scraper schedule
+├── .github/
+│   ├── ISSUE_TEMPLATE/               # YAML bug report & feature request forms
+│   ├── pull_request_template.md      # Pull request checklist
+│   └── workflows/scraper.yml         # 30-minute scraper schedule
+├── CODE_OF_CONDUCT.md
+├── CONTRIBUTING.md
+├── SECURITY.md
 ├── Dockerfile
 ├── render.yaml
 ├── pyproject.toml / uv.lock / requirements.txt
@@ -477,7 +484,7 @@ The workflow then scrapes every 30 minutes and syncs the result. Failed runs upl
 - **Attachments:** only the most recent attachments (up to 25) are cached, because KTU requires a fresh Cloudflare Turnstile verification for every download. Older documents return `404`; use the official portal for those.
 - **In-memory cache:** data lives in memory and is rebuilt from the bundled snapshot plus the next sync after a restart.
 - **KTU outages:** if KTU's portal is down or changes its layout, the scraper may fail. The API keeps serving the last good data, and `/health` reports `last_error`.
-- **Scheme tags are inferred** and may be empty or imperfect (see [How scheme detection works](#how-scheme-detection-works)).
+- **Scheme and degree tags are inferred** and may be empty or imperfect (see [How scheme and degree detection works](#how-scheme-and-degree-detection-works)).
 - **Scope:** only the public announcements feed is covered, not student results or logins.
 - **Cold starts:** free-tier hosting may sleep when idle, so the first request can take a while.
 
@@ -509,8 +516,8 @@ Yes. See [Local development](#local-development) and [Deployment](#deployment).
 **Why does it use a browser to scrape?**
 KTU's portal is protected by Cloudflare Turnstile, so plain HTTP requests are blocked. The scraper uses Camoufox, an anti-detect browser, to complete the verification.
 
-**What do the values in `schemes` mean?**
-`2015`, `2019` and `2024` are KTU syllabus schemes. `General` means the notice applies to everyone. An empty list means the scheme could not be determined.
+**What do the values in `schemes` and `degrees` mean?**
+`schemes` holds the official KTU syllabus scheme(s) for that programme (for example, `2015`, `2019`, `2024` for B.Tech; `2016`, `2021` for B.Arch; `2015`, `2022` for M.Tech; `2016`, `2020` for MBA/MCA). `degrees` holds the programme tag(s) (`B.Tech`, `BCA`, `BBA`, `M.Tech`, `MBA`, `MCA`, `MCA Integrated`, `B.Arch`, `B.Des`, `BHMCT`, `Ph.D`), or `UG`/`PG` for broad calendars. `General` means the notice applies university-wide, and an empty list `[]` means the field could not be safely determined (such as supplementary-only notices without an explicit scheme).
 
 **Does it support rate limits?**
 There is no rate limiting on read endpoints. Please cache responses on your side (the API sends `Cache-Control` headers) and avoid aggressive polling; every ~15-30 minutes is plenty.
@@ -519,14 +526,20 @@ There is no rate limiting on read endpoints. Please cache responses on your side
 
 ## Contributing
 
-Issues and pull requests are welcome.
+Contributions, bug reports, and feature ideas are welcome! Please read the [Contributing Guidelines](./CONTRIBUTING.md) and follow our [Code of Conduct](./CODE_OF_CONDUCT.md).
 
-1. Fork the repository and create a branch.
-2. Make your change and add or update tests in `tests/`.
-3. Run `pytest` and make sure everything passes.
-4. Open a pull request describing the change.
+1. Fork the repository and create a branch (`feat/...` or `fix/...`).
+2. Make your changes and add or update tests in `tests/`.
+3. Run `uv run pytest -v` and make sure everything passes.
+4. Open a pull request using the PR template.
 
-Commit messages follow the conventional style (`feat:`, `fix:`, `docs:`, `perf:`).
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `perf:`).
+
+---
+
+## Security
+
+Please do **not** report security vulnerabilities via public GitHub issues. See [SECURITY.md](./SECURITY.md) for responsible disclosure instructions.
 
 ---
 
