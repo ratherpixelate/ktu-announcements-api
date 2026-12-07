@@ -19,6 +19,7 @@ class Announcement(BaseModel):
     is_new: bool
     attachments: list[Attachment]
     schemes: list[str] = []
+    degrees: list[str] = []
     scraped_at: datetime
 
 

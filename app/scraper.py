@@ -2,7 +2,7 @@ from camoufox.sync_api import Camoufox
 from datetime import datetime, date, timezone
 from app.models import Attachment, Announcement
 from bs4 import BeautifulSoup
-from app.utils import extract_schemes
+from app.utils import classify_announcement
 import httpx  
 import re
 import base64
@@ -177,7 +177,10 @@ def scrape_announcements(
             for item in data["content"]:
                 # Parse attachments
                 attachments = []
+                attachment_names = []
                 for att in item.get("attachmentList", []):
+                    if att.get("attachmentName"):
+                        attachment_names.append(att["attachmentName"])
                     encrypt_id = att.get("encryptId", "").strip()
                     if encrypt_id:
                         attachments.append(Attachment(
@@ -195,20 +198,23 @@ def scrape_announcements(
                 title = item.get("subject", "")
                 full_text = f"{title} {clean_text or ''}"
                 
-                # Smart Parser Logic
+                # Smart Parser Logic (Degree & Scheme Classification)
                 ann_date = parse_date(item.get("announcementDate", ""))
-                unique_schemes = extract_schemes(ann_date, full_text)
+                unique_degrees, unique_schemes = classify_announcement(
+                    ann_date, full_text, attachment_names=attachment_names
+                )
 
                 announcement = Announcement(
                     id=str(item["id"]),
                     title=title,
                     description_html=raw_html,
                     description_text=clean_text,
-                    date=parse_date(item.get("announcementDate", "")),
+                    date=ann_date,
                     is_new=item.get("status") == 1,
                     attachments=attachments,
                     scraped_at=scraped_at,
-                    schemes=unique_schemes
+                    schemes=unique_schemes,
+                    degrees=unique_degrees,
                 )
                 announcements.append(announcement)
 

@@ -108,6 +108,83 @@ def test_get_announcements_with_data_and_filters():
     assert len(res_none.json()["data"]) == 1
     assert res_none.json()["data"][0]["id"] == "102"
 
+def test_get_announcements_degree_general_and_sort_filters():
+    a_btech = Announcement(
+        id="201",
+        title="B.Tech S5 Timetable (2024 Scheme)",
+        date=date(2026, 11, 13),
+        is_new=False,
+        attachments=[],
+        schemes=["2024"],
+        degrees=["B.Tech"],
+        scraped_at=datetime.now(timezone.utc),
+    )
+    a_bca = Announcement(
+        id="202",
+        title="BCA Honours S1 Exam",
+        date=date(2026, 12, 5),
+        is_new=False,
+        attachments=[],
+        schemes=["2024"],
+        degrees=["BCA"],
+        scraped_at=datetime.now(timezone.utc),
+    )
+    a_ug = Announcement(
+        id="203",
+        title="UG programmes - Revised Examination Calendar",
+        date=date(2026, 11, 16),
+        is_new=False,
+        attachments=[],
+        schemes=["General"],
+        degrees=["UG"],
+        scraped_at=datetime.now(timezone.utc),
+    )
+    a_mca_int = Announcement(
+        id="204",
+        title="MCA Integrated S6 (2020 Scheme)",
+        date=date(2026, 12, 5),
+        is_new=False,
+        attachments=[],
+        schemes=["2020"],
+        degrees=["MCA Integrated"],
+        scraped_at=datetime.now(timezone.utc),
+    )
+    a_gen = Announcement(
+        id="205",
+        title="Staff Recruitment Notice",
+        date=date(2026, 10, 14),
+        is_new=True,
+        attachments=[],
+        schemes=["General"],
+        degrees=["General"],
+        scraped_at=datetime.now(timezone.utc),
+    )
+    cache.state["announcements"] = [a_btech, a_bca, a_ug, a_mca_int, a_gen]
+
+    # ?degree=btech includes B.Tech + UG + General by default (excludes BCA and MCA Integrated)
+    res_btech = client.get("/announcements?degree=btech")
+    assert [x["id"] for x in res_btech.json()["data"]] == ["201", "203", "205"]
+
+    # ?degree=btech&scheme=2024&include_general=false excludes General staff notice & UG General calendar
+    res_strict = client.get("/announcements?degree=btech&scheme=2024&include_general=false")
+    assert [x["id"] for x in res_strict.json()["data"]] == ["201"]
+
+    # ?degree=mca matches MCA Integrated when include_general=false
+    res_mca = client.get("/announcements?degree=mca&include_general=false")
+    assert [x["id"] for x in res_mca.json()["data"]] == ["204"]
+
+    # ?degree=mba excludes UG calendar
+    res_mba = client.get("/announcements?degree=mba")
+    assert [x["id"] for x in res_mba.json()["data"]] == ["205"]
+
+    # ?sort=date_desc orders newest date first (breaking ties by higher numeric ID)
+    res_desc = client.get("/announcements?sort=date_desc")
+    assert [x["id"] for x in res_desc.json()["data"]] == ["204", "202", "203", "201", "205"]
+
+    # ?sort=date_asc orders oldest date first
+    res_asc = client.get("/announcements?sort=date_asc")
+    assert [x["id"] for x in res_asc.json()["data"]] == ["205", "201", "203", "202", "204"]
+
 def test_get_single_announcement():
     ann = Announcement(
         id="999",

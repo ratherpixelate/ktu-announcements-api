@@ -25,7 +25,7 @@ Real-time circulars, exam notices and notifications from [APJ Abdul Kalam Techno
 - [Quick start](#quick-start)
 - [API reference](#api-reference)
 - [Data model](#data-model)
-- [How scheme detection works](#how-scheme-detection-works)
+- [How scheme and degree detection works](#how-scheme-and-degree-detection-works)
 - [Architecture](#architecture)
 - [Local development](#local-development)
 - [Configuration](#configuration)
@@ -45,7 +45,7 @@ KTU publishes its notifications on a portal protected by Cloudflare Turnstile, w
 - **Free and open:** no API key or authentication needed for read endpoints.
 - **Fresh:** the scraper runs every 30 minutes via GitHub Actions, and on demand through a protected endpoint.
 - **Structured:** each announcement has an ID, title, date, "new" flag, attachments, plain-text and HTML descriptions, and the KTU scheme(s) it applies to.
-- **Filterable:** limit the result count, show only new announcements, or filter by scheme (`2015`, `2019`, `2024`, `General`).
+- **Filterable:** limit the result count, show only new announcements, or filter by degree (`btech`, `bca`, `mtech`, `mba`, `barch`, etc.) and scheme (`2015`, `2019`, `2024`, `2020`, `2021`, `General`).
 - **PDF attachments:** recent attachments are pre-cached and downloadable directly with their original filenames.
 - **Browser-friendly:** CORS is open to all origins, so you can call it from any frontend.
 - **Fast and lightweight:** all data is served from memory, with no browser running on the API server (~38 MB RAM on Render).
@@ -125,18 +125,22 @@ Interactive documentation (Swagger UI) is available at [`/docs`](https://ktu-ann
 
 | Query parameter | Type | Default | Description |
 |---|---|---|---|
-| `limit` | integer | none | Maximum number of announcements to return (applied after the other filters) |
+| `limit` | integer | none | Maximum number of announcements to return (applied after filtering and sorting) |
 | `new_only` | boolean | `false` | Only return announcements KTU has marked as new |
-| `scheme` | string | none | Filter by scheme (`2015`, `2019`, `2024`). Announcements tagged `General` are always included |
+| `scheme` | string | none | Filter by scheme year (e.g. `2015`, `2019`, `2024`, `2020`, `2021`). Announcements tagged `General` are included unless `include_general=false` |
+| `degree` | string | none | Filter by degree (e.g. `btech`, `bca`, `bba`, `mtech`, `mba`, `mca`, `barch`). Automatically includes matching `UG`/`PG` circulars and `General` unless `include_general=false` |
+| `include_general` | boolean | `true` | Include `General` university-wide announcements when filtering by `scheme` or `degree` |
+| `sort` | string | `ktu` | Result ordering: `ktu` (KTU feed order), `date_desc` (newest first), or `date_asc` (oldest first) |
 
-Announcements are returned in the order KTU lists them. If `scheme` is set to a value no announcement is tagged with, only `General` announcements are returned. Announcements whose scheme could not be determined (empty `schemes` list) only appear when you are not filtering by scheme.
+Announcements are returned in KTU's feed order by default (or sorted by date via `sort`). You can combine `degree` and `scheme` filters (for example, `?degree=btech&scheme=2024&include_general=false`). Note that `?degree=mca` matches both `MCA` and `MCA Integrated`.
 
 ```bash
 curl "$BASE/announcements"
 curl "$BASE/announcements?limit=5"
 curl "$BASE/announcements?new_only=true"
 curl "$BASE/announcements?scheme=2019"
-curl "$BASE/announcements?scheme=2024&new_only=true&limit=3"
+curl "$BASE/announcements?degree=btech&scheme=2024&include_general=false"
+curl "$BASE/announcements?degree=bca&sort=date_desc"
 ```
 
 **Response** (`Cache-Control: public, max-age=300`)
@@ -157,7 +161,8 @@ curl "$BASE/announcements?scheme=2024&new_only=true&limit=3"
       "attachments": [
         { "name": "Notification", "encrypt_id": "AAAefQ==" }
       ],
-      "schemes": ["2015"],
+      "schemes": ["2016"],
+      "degrees": ["M.Arch", "M.Plan"],
       "scraped_at": "2026-11-16T11:50:07.472691Z"
     }
   ]
@@ -268,7 +273,8 @@ The attachment cache keeps at most the 25 most recent files, to bound memory usa
 | `date` | string (`YYYY-MM-DD`) | Announcement date |
 | `is_new` | boolean | `true` when KTU flags it as new |
 | `attachments` | list of Attachment | Attached documents (can be empty) |
-| `schemes` | list of string | Schemes the notice applies to: `"2015"`, `"2019"`, `"2024"`, `"General"`, or empty if undetermined |
+| `schemes` | list of string | Official schemes the notice applies to (e.g. `"2015"`, `"2019"`, `"2024"`, `"2020"`, `"2021"`, `"General"`, or empty) |
+| `degrees` | list of string | Programmes the notice applies to (e.g. `"B.Tech"`, `"BCA"`, `"M.Tech"`, `"MBA"`, `"MCA Integrated"`, `"UG"`, `"PG"`, `"General"`, or empty) |
 | `scraped_at` | string (ISO 8601, UTC) | When this record was scraped |
 
 **Attachment**
@@ -280,15 +286,14 @@ The attachment cache keeps at most the 25 most recent files, to bound memory usa
 
 ---
 
-## How scheme detection works
+## How scheme and degree detection works
 
-KTU has run several syllabus schemes side by side (currently `2015`, `2019` and `2024`), and many notices apply to only one of them. Because KTU does not tag announcements by scheme, the API infers it with a small rule-based parser (`app/utils.py`):
+KTU runs different curriculum schemes per programme (for example, B.Tech `2015`/`2019`/`2024`, B.Arch `2016`/`2021`, M.Tech `2015`/`2022`, MBA/MCA `2016`/`2020`, BCA/BBA Honours `2024`), and KTU's portal provides no structured tags. The API infers both `degrees` and `schemes` with a multi-stage rule pipeline ([app/utils.py](app/utils.py)):
 
-1. **Explicit mentions:** text such as "2019 scheme" or "2024 admission" is used directly. Other years map to the latest known scheme that is not newer than that year (for example, "2020 Scheme" maps to `2019`).
-2. **General notices:** if the text mentions no degree (B.Tech, M.Tech, B.Arch, M.Arch, MCA, MBA, PhD) and no semester (S1 to S8), the notice is tagged `General`.
-3. **Safety check:** supplementary, supply, mercy chance and part-time notices are left untagged (`[]`) rather than guessed.
-4. **Calculation for B.Tech:** for B.Tech and inter-college transfer notices that mention a semester, the parser works out the likely admission year from the academic year in the text (for example, "AY 2026-27") or, failing that, from the publish date, then maps it to a scheme.
-5. **Otherwise:** the notice is left untagged (`[]`).
+1. **Normalization & degree extraction:** Normalizes spacing (`B. Tech` → `B.Tech`, `Ph.D`), handles KTU quirks (including `MCA INTEGRTAED`), and identifies specific programmes (`B.Tech`, `M.Tech`, `B.Arch`, `M.Arch`, `M.Plan`, `B.Des`, `M.Des`, `BHMCT`, `BCA`, `BBA`, `MBA`, `MCA`, `MCA Integrated`, `Ph.D`), falling back to `UG`/`PG` programme groups or `General`.
+2. **Explicit schemes and admissions:** Captures single or compound scheme/admission mentions (`2019 & 2024 Scheme`, `2025 Admn`, `2024 Batch`) and safe attachment filename hints (`2024sch`), preserving non-B.Tech scheme years (`2016`, `2020`, `2021`, `2022`) instead of coercing them.
+3. **Scope & modality guard:** Tags broad university/UG/PG notices cleanly without semesters as `General`, leaves `Ph.D` without undergrad scheme tags, and separates Regular (`(R)`, `(R,S)`, `Minor`, `Hons`) from Supplementary-only / Mercy notices (`(S,FE)`, `Supplementary`).
+4. **Multi-semester cohort calculation:** For regular notices mentioning one or more semesters (`S3, S5 & S7`), extracts all applicable semesters within the degree's semester bounds, anchors the academic year via explicit `AY YYYY-YY` → exam month/year → publish date, and maps each admission year via per-degree scheme tables.
 
 This is a best-effort heuristic. Always check the attached notice for anything important.
 

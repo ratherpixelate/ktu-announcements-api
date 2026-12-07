@@ -2,7 +2,7 @@ import base64
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Response
@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 
 from app import cache
 from app.models import Announcement, AnnouncementsResponse, SyncPayload
+from app.utils import announcement_matches_degree
 
 
 # This lifespan function runs when the server starts and stops
@@ -216,20 +217,35 @@ def get_announcements(
     response: Response,
     limit: int | None = Query(None, description="Max number of announcements to return"),
     new_only: bool = Query(False, description="Only return announcements marked as 'New'"),
-    scheme: str | None = Query(None, description="Filter by scheme year")
+    scheme: str | None = Query(None, description="Filter by scheme year (e.g. 2019, 2024, 2020, 2021)"),
+    degree: str | None = Query(None, description="Filter by degree (e.g. btech, bca, mca, mba, mtech, barch)"),
+    include_general: bool = Query(True, description="Include General notices when filtering by scheme or degree"),
+    sort: Literal["ktu", "date_desc", "date_asc"] = Query("ktu", description="Result ordering: 'ktu', 'date_desc', or 'date_asc'"),
 ):
-    """Get all announcements, optionally filtered by limit or new status."""
+    """Get all announcements, optionally filtered by degree, scheme, new status, or sorted."""
     response.headers["Cache-Control"] = "public, max-age=300"
     results = cache.state["announcements"]
 
-    if scheme:
+    if degree:
         results = [
             a for a in results
-            if scheme in a.schemes or "General" in a.schemes
+            if announcement_matches_degree(a.degrees, degree, include_general=include_general)
+        ]
+
+    if scheme:
+        scheme_norm = "General" if scheme.strip().lower() == "general" else scheme.strip()
+        results = [
+            a for a in results
+            if scheme_norm in a.schemes or (include_general and "General" in a.schemes)
         ]
 
     if new_only:
         results = [a for a in results if a.is_new]
+
+    if sort == "date_desc":
+        results = sorted(results, key=lambda a: (a.date, int(a.id) if a.id.isdigit() else 0), reverse=True)
+    elif sort == "date_asc":
+        results = sorted(results, key=lambda a: (a.date, int(a.id) if a.id.isdigit() else 0))
 
     if limit is not None:
         results = results[:limit]
@@ -851,7 +867,16 @@ LANDING_PAGE_HTML = """<!DOCTYPE html>
         <span class="method-badge method-get">GET</span>
         <div class="endpoint-details">
           <div class="endpoint-path">/announcements<span class="param">?scheme=2019</span></div>
-          <div class="endpoint-desc">Filter by scheme (e.g. 2015, 2019, 2024, or General)</div>
+          <div class="endpoint-desc">Filter by scheme (e.g. 2015, 2019, 2024, 2020, 2021, or General)</div>
+        </div>
+        <span class="material-symbols-outlined card-arrow">arrow_forward</span>
+      </a>
+
+      <a class="endpoint-card" href="/announcements?degree=btech&scheme=2024">
+        <span class="method-badge method-get">GET</span>
+        <div class="endpoint-details">
+          <div class="endpoint-path">/announcements<span class="param">?degree=btech&amp;scheme=2024</span></div>
+          <div class="endpoint-desc">Filter by degree (btech, bca, mca, mba, mtech, barch) and scheme</div>
         </div>
         <span class="material-symbols-outlined card-arrow">arrow_forward</span>
       </a>
