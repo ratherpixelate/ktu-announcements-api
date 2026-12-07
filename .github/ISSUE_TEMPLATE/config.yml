@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability
+    url: https://github.com/ratherpixelate/ktu-announcements-api/security/advisories/new
+    about: Please report security issues privately here instead of opening a public issue.
